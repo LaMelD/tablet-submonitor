@@ -33,6 +33,7 @@ final class InputTests: XCTestCase {
         var ok = InputGate(token: "secret")
         XCTAssertFalse(ok.accept(.auth(token: "secret")), "인증 메시지 자체는 넘기지 않는다")
         XCTAssertFalse(ok.isClosed)
+        XCTAssertTrue(ok.isAuthenticated, "인증된 연결만 지금 연결로 올린다")
         XCTAssertTrue(ok.accept(.pointer(x: 0.5, y: 0.5)))
     }
 

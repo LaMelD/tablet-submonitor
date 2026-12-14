@@ -46,7 +46,7 @@ public struct InputDecoder {
 /// 토큰은 호스트가 실행마다 만들어 adb로 탭 앱에만 넘긴다.
 public struct InputGate {
     private let token: String
-    private var authenticated = false
+    public private(set) var isAuthenticated = false
     public private(set) var isClosed = false
 
     public init(token: String) { self.token = token }
@@ -55,11 +55,11 @@ public struct InputGate {
     public mutating func accept(_ m: InputMessage) -> Bool {
         guard !isClosed else { return false }
         if case let .auth(t) = m {
-            if !authenticated, constantTimeEqual(t, token) { authenticated = true } else { isClosed = true }
+            if !isAuthenticated, constantTimeEqual(t, token) { isAuthenticated = true } else { isClosed = true }
             return false
         }
-        if !authenticated { isClosed = true }
-        return authenticated
+        if !isAuthenticated { isClosed = true }
+        return isAuthenticated
     }
 }
 

@@ -44,34 +44,50 @@ final class CursorServer {
         while true {
             let fd = accept(listenFD, nil, nil)
             guard fd >= 0 else { continue }
-            let gen = generationLock.withLock { generation += 1; return generation }
-            let readFD = dup(fd) // 쓰기 쪽이 fd를 닫고 번호를 재사용해도 읽기 스레드는 제 fd를 쓴다
-            if readFD >= 0 { Thread { [weak self] in self?.readLoop(readFD, generation: gen) }.start() }
-            queue.async {
-                // 읽기 스레드가 dup한 fd가 있어 close만으로는 연결이 안 끊긴다. 탭이 바로 알아채고 다시 접속하게 소켓 자체를 끊는다
-                if self.client >= 0 { shutdown(self.client, SHUT_RDWR); close(self.client) }
-                self.client = fd
-                self.onConnect?()
-            }
+            Thread { [weak self] in self?.serve(fd) }.start()
         }
     }
-}
 
-extension CursorServer {
-    /// 탭 → 호스트 입력을 읽는다. 토큰이 맞는 지금 연결의 입력만 넘긴다. 끊기거나 잘못된 데이터면 끝난다.
-    fileprivate func readLoop(_ fd: Int32, generation gen: Int) {
+    /// 연결 하나. 3초 안에 맞는 토큰을 보낸 연결만 지금 연결로 올린다(그 전에는 기존 연결을 건드리지 않는다).
+    /// 그 뒤로는 탭 입력을 읽어 넘긴다. 새 연결로 바뀌거나 끊기거나 잘못된 데이터면 끝난다.
+    private func serve(_ fd: Int32) {
         defer { close(fd) }
-        var decoder = InputDecoder()
+        var tv = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var gate = InputGate(token: inputToken)
+        var decoder = InputDecoder()
         var buf = [UInt8](repeating: 0, count: 4096)
-        while true {
+        var gen = 0 // 0 = 아직 인증 전
+        reading: while true {
             let n = read(fd, &buf, buf.count)
             guard n > 0, let messages = try? decoder.append(Data(buf[0..<n])) else { return }
             for m in messages {
-                guard generationLock.withLock({ generation == gen }) else { return } // 새 연결로 바뀌었다
-                if gate.accept(m) { onInput?(m) } else if gate.isClosed { shutdown(fd, SHUT_RDWR); return }
+                if gen != 0, !generationLock.withLock({ generation == gen }) { return } // 새 연결로 바뀌었다
+                let pass = gate.accept(m)
+                if gate.isClosed { shutdown(fd, SHUT_RDWR); return }
+                if gen == 0, gate.isAuthenticated {
+                    gen = promote(fd)
+                    var none = timeval()
+                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
+                    continue
+                }
+                if pass { onInput?(m) }
             }
+            continue reading
         }
+    }
+
+    /// 인증된 연결을 지금 연결로 올린다. 쓰기용 fd는 따로 dup해 큐가 관리한다.
+    private func promote(_ fd: Int32) -> Int {
+        let gen = generationLock.withLock { generation += 1; return generation }
+        let writeFD = dup(fd)
+        queue.async {
+            // 이전 연결은 읽기 쪽 fd도 있어 close만으로는 안 끊긴다. 탭이 바로 알아채게 소켓 자체를 끊는다
+            if self.client >= 0 { shutdown(self.client, SHUT_RDWR); close(self.client) }
+            self.client = writeFD
+            self.onConnect?()
+        }
+        return gen
     }
 }
 

@@ -83,8 +83,9 @@ func runDeviceLoop(videoSocket: String, cursorSocket: String, apkPath: String?, 
                 try adb(device: s, "install", "-r", apk)
                 installed.insert(s)
             }
-            // 입력 토큰은 명령 인자 대신 표준 입력으로 넘긴다(맥의 ps에 보이지 않게). 이미 떠 있으면 onNewIntent로 받는다(SINGLE_TOP)
-            try adb(["-s", s, "shell"], stdin: "am start -n \(tabletPackage)/.MainActivity -f 0x20000000 --es token \(inputToken)\n")
+            // 입력 토큰은 명령 인자 대신 표준 입력으로 넘긴다(맥의 ps에 보이지 않게).
+            // 앱은 새로 뜰 때만 토큰을 받는다(다른 앱이 가짜 토큰을 심지 못하게). 그래서 먼저 끄고 새로 띄운다
+            try adb(["-s", s, "shell"], stdin: "am force-stop \(tabletPackage)\nam start -n \(tabletPackage)/.MainActivity --es token \(inputToken)\n")
             print("탭 연결됨 (\(s))")
             try adb(device: s, "wait-for-disconnect")
             print("탭 연결이 끊어졌습니다")
