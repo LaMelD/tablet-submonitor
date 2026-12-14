@@ -15,7 +15,7 @@ final class CursorServer {
     private let inputToken: String
     private let generationLock = NSLock()
     private var generation = 0 // 지금 연결 번호. 옛 연결의 읽기 스레드는 입력을 넘기지 않는다
-    private var pendingAuth = 0 // generationLock. 인증을 기다리는 연결 수
+    private var pending: [PendingConnection] = [] // generationLock. 인증을 기다리는 연결(오래된 순)
     private static let maxPendingAuth = 4
     private static let authDeadline: TimeInterval = 3
 
@@ -47,37 +47,34 @@ final class CursorServer {
         while true {
             let fd = accept(listenFD, nil, nil)
             guard fd >= 0 else { continue }
-            // 인증 전 연결을 많이 열어 스레드를 쌓지 못하게 동시에 maxPendingAuth개까지만 받는다
-            let admitted = generationLock.withLock { () -> Bool in
-                guard pendingAuth < Self.maxPendingAuth else { return false }
-                pendingAuth += 1
-                return true
+            let conn = PendingConnection(fd: fd)
+            // 인증 대기는 maxPendingAuth개까지. 넘치면 새 접속을 거절하지 않고 가장 오래 기다린 것을 끊는다
+            // (거절하면 자리를 채워 둔 쪽이 정상 탭의 재접속을 막을 수 있다. 탭은 접속하자마자 토큰을 보낸다)
+            let evicted = generationLock.withLock { () -> PendingConnection? in
+                pending.append(conn)
+                return pending.count > Self.maxPendingAuth ? pending.removeFirst() : nil
             }
-            guard admitted else { close(fd); continue }
-            Thread { [weak self] in self?.serve(fd) }.start()
+            evicted?.kick()
+            // 읽기마다가 아니라 접속부터 전체 시간: 감시 타이머가 인증 안 된 연결을 끊는다
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.authDeadline) { conn.kick() }
+            Thread { [weak self] in self?.serve(conn) }.start()
         }
     }
 
     /// 연결 하나. 접속 후 authDeadline 안에 맞는 토큰을 보낸 연결만 지금 연결로 올린다(그 전에는 기존 연결을 건드리지 않는다).
     /// 그 뒤로는 탭 입력을 읽어 넘긴다. 새 연결로 바뀌거나 끊기거나 잘못된 데이터면 끝난다.
-    private func serve(_ fd: Int32) {
-        var gen = 0 // 0 = 아직 인증 전
+    private func serve(_ conn: PendingConnection) {
+        let fd = conn.fd
         defer {
-            if gen == 0 { generationLock.withLock { pendingAuth -= 1 } }
+            conn.finish()
+            generationLock.withLock { pending.removeAll { $0 === conn } }
             close(fd)
         }
-        let deadline = Date().addingTimeInterval(Self.authDeadline)
         var gate = InputGate(token: inputToken)
         var decoder = InputDecoder()
         var buf = [UInt8](repeating: 0, count: 4096)
-        reading: while true {
-            if gen == 0 {
-                // 읽기마다가 아니라 접속부터 전체 시간으로 제한한다(조금씩 흘려 보내며 붙잡아 두지 못하게)
-                let left = deadline.timeIntervalSinceNow
-                guard left > 0 else { return }
-                var tv = timeval(tv_sec: Int(left), tv_usec: Int32((left - floor(left)) * 1_000_000))
-                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            }
+        var gen = 0 // 0 = 아직 인증 전
+        while true {
             let n = read(fd, &buf, buf.count)
             guard n > 0, let messages = try? decoder.append(Data(buf[0..<n])) else { return }
             for m in messages {
@@ -85,15 +82,13 @@ final class CursorServer {
                 let pass = gate.accept(m)
                 if gate.isClosed { shutdown(fd, SHUT_RDWR); return }
                 if gen == 0, gate.isAuthenticated {
-                    generationLock.withLock { pendingAuth -= 1 }
+                    conn.finish() // 감시 타이머·밀어내기 대상에서 뺀다
+                    generationLock.withLock { pending.removeAll { $0 === conn } }
                     gen = promote(fd)
-                    var none = timeval()
-                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
                     continue
                 }
                 if pass { onInput?(m) }
             }
-            continue reading
         }
     }
 
@@ -109,6 +104,21 @@ final class CursorServer {
         }
         return gen
     }
+}
+
+/// 인증을 기다리는 연결. 감시 타이머나 밀어내기가 끊을 때, 이미 인증됐거나 닫힌 fd(번호가 재사용됐을 수 있다)는 건드리지 않는다.
+private final class PendingConnection {
+    let fd: Int32
+    private let lock = NSLock()
+    private var done = false
+
+    init(fd: Int32) { self.fd = fd }
+
+    /// 아직 인증 전이면 소켓을 끊는다(막혀 있는 read가 깨어나 끝난다).
+    func kick() { lock.withLock { if !done { shutdown(fd, SHUT_RDWR) } } }
+
+    /// 인증됐거나 곧 닫는다. 이후 kick은 아무것도 하지 않는다.
+    func finish() { lock.withLock { done = true } }
 }
 
 /// 커서 좌표(4ms마다)와 모양(50ms마다)을 살펴 바뀐 것만 보낸다. 메인 큐에서 돈다.
