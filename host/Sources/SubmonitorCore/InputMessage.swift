@@ -7,11 +7,12 @@ public enum InputMessage: Equatable {
     case button(right: Bool, down: Bool, x: Float, y: Float)      // 0x11
     case scroll(dx: Float, dy: Float)                             // 0x12 손가락이 움직인 양(비율)
     case auth(token: String)                                      // 0x1F 접속하자마자 보내는 세션 토큰
+    case unknown(type: UInt8)                                     // 모르는 메시지(인증 전이면 연결을 끊는다)
 }
 
 public struct InputDecodeError: Error {}
 
-/// 소켓에서 조각조각 들어오는 바이트를 메시지로 자른다. 모르는 type은 건너뛴다.
+/// 소켓에서 조각조각 들어오는 바이트를 메시지로 자른다. 모르는 type은 .unknown으로 알린다.
 public struct InputDecoder {
     private static let maxPayload = 1024
     private var buffer = Data()
@@ -34,7 +35,7 @@ public struct InputDecoder {
             case 0x11 where len >= 10: out.append(.button(right: p[0] != 0, down: p[1] != 0, x: f(2), y: f(6)))
             case 0x12 where len >= 8: out.append(.scroll(dx: f(0), dy: f(4)))
             case 0x1F: out.append(.auth(token: String(decoding: p, as: UTF8.self)))
-            default: break
+            default: out.append(.unknown(type: b[0]))
             }
         }
         return out
@@ -59,6 +60,7 @@ public struct InputGate {
             return false
         }
         if !isAuthenticated { isClosed = true }
+        if case .unknown = m { return false }
         return isAuthenticated
     }
 }

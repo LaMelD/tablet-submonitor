@@ -35,11 +35,20 @@ final class InputTests: XCTestCase {
         XCTAssertFalse(ok.isClosed)
         XCTAssertTrue(ok.isAuthenticated, "인증된 연결만 지금 연결로 올린다")
         XCTAssertTrue(ok.accept(.pointer(x: 0.5, y: 0.5)))
+        XCTAssertFalse(ok.accept(.unknown(type: 0x7F)), "인증 뒤 모르는 메시지는 무시")
+        XCTAssertFalse(ok.isClosed)
     }
 
-    func testSkipsUnknownTypeAndRejectsHugeLength() throws {
+    // 보안: 인증 전에 모르는 메시지로 연결을 붙잡아 두지 못하게 바로 끊는다
+    func testUnknownBeforeAuthCloses() {
+        var gate = InputGate(token: "secret")
+        XCTAssertFalse(gate.accept(.unknown(type: 0x7F)))
+        XCTAssertTrue(gate.isClosed)
+    }
+
+    func testReportsUnknownTypeAndRejectsHugeLength() throws {
         var d = InputDecoder()
-        XCTAssertEqual(try d.append(Data([0x7F, 0, 0, 0, 2, 9, 9] + pointerBytes)), [.pointer(x: 0.5, y: 0.25)])
+        XCTAssertEqual(try d.append(Data([0x7F, 0, 0, 0, 2, 9, 9] + pointerBytes)), [.unknown(type: 0x7F), .pointer(x: 0.5, y: 0.25)])
         var bad = InputDecoder()
         XCTAssertThrowsError(try bad.append(Data([0x10, 0x7F, 0xFF, 0xFF, 0xFF])))
     }

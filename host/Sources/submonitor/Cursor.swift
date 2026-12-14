@@ -15,6 +15,9 @@ final class CursorServer {
     private let inputToken: String
     private let generationLock = NSLock()
     private var generation = 0 // 지금 연결 번호. 옛 연결의 읽기 스레드는 입력을 넘기지 않는다
+    private var pendingAuth = 0 // generationLock. 인증을 기다리는 연결 수
+    private static let maxPendingAuth = 4
+    private static let authDeadline: TimeInterval = 3
 
     init(socketPath: String, inputToken: String) throws {
         self.inputToken = inputToken
@@ -44,21 +47,37 @@ final class CursorServer {
         while true {
             let fd = accept(listenFD, nil, nil)
             guard fd >= 0 else { continue }
+            // 인증 전 연결을 많이 열어 스레드를 쌓지 못하게 동시에 maxPendingAuth개까지만 받는다
+            let admitted = generationLock.withLock { () -> Bool in
+                guard pendingAuth < Self.maxPendingAuth else { return false }
+                pendingAuth += 1
+                return true
+            }
+            guard admitted else { close(fd); continue }
             Thread { [weak self] in self?.serve(fd) }.start()
         }
     }
 
-    /// 연결 하나. 3초 안에 맞는 토큰을 보낸 연결만 지금 연결로 올린다(그 전에는 기존 연결을 건드리지 않는다).
+    /// 연결 하나. 접속 후 authDeadline 안에 맞는 토큰을 보낸 연결만 지금 연결로 올린다(그 전에는 기존 연결을 건드리지 않는다).
     /// 그 뒤로는 탭 입력을 읽어 넘긴다. 새 연결로 바뀌거나 끊기거나 잘못된 데이터면 끝난다.
     private func serve(_ fd: Int32) {
-        defer { close(fd) }
-        var tv = timeval(tv_sec: 3, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var gen = 0 // 0 = 아직 인증 전
+        defer {
+            if gen == 0 { generationLock.withLock { pendingAuth -= 1 } }
+            close(fd)
+        }
+        let deadline = Date().addingTimeInterval(Self.authDeadline)
         var gate = InputGate(token: inputToken)
         var decoder = InputDecoder()
         var buf = [UInt8](repeating: 0, count: 4096)
-        var gen = 0 // 0 = 아직 인증 전
         reading: while true {
+            if gen == 0 {
+                // 읽기마다가 아니라 접속부터 전체 시간으로 제한한다(조금씩 흘려 보내며 붙잡아 두지 못하게)
+                let left = deadline.timeIntervalSinceNow
+                guard left > 0 else { return }
+                var tv = timeval(tv_sec: Int(left), tv_usec: Int32((left - floor(left)) * 1_000_000))
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            }
             let n = read(fd, &buf, buf.count)
             guard n > 0, let messages = try? decoder.append(Data(buf[0..<n])) else { return }
             for m in messages {
@@ -66,6 +85,7 @@ final class CursorServer {
                 let pass = gate.accept(m)
                 if gate.isClosed { shutdown(fd, SHUT_RDWR); return }
                 if gen == 0, gate.isAuthenticated {
+                    generationLock.withLock { pendingAuth -= 1 }
                     gen = promote(fd)
                     var none = timeval()
                     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))

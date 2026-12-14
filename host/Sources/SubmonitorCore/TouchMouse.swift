@@ -29,7 +29,7 @@ public struct TouchMouse {
         case let .pointer(x, y):
             guard let p = point(x, y, display) else { return [] }
             return [leftDown ? .leftDrag(p) : .move(p)]
-        case .auth:
+        case .auth, .unknown:
             return []
         case let .button(right, down, x, y):
             guard let p = point(x, y, display) else { return [] }
