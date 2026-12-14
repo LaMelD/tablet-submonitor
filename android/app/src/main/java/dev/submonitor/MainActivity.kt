@@ -1,6 +1,7 @@
 package dev.submonitor
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
@@ -33,6 +34,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var gestures: TouchGestures
     private val sender = Executors.newSingleThreadExecutor() // 소켓 쓰기를 UI 스레드 밖에서
     private val longPress = Runnable { gestures.longPress() }
+    @Volatile private var inputToken: String? = null // 호스트가 am start로 넘긴다
 
     /** 영상이 끊긴 채 1.5초가 지나면 멈춘 화면 위에 띄운다. 앱 전환 뒤 재접속(약 0.8초)·첫 실행(약 1.3초)에 깜빡이지 않게 늦춘다. */
     private val showDisconnected = Runnable { status.visibility = View.VISIBLE }
@@ -50,6 +52,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        inputToken = intent.getStringExtra(EXTRA_TOKEN)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         root = FrameLayout(this)
         surfaceView = SurfaceView(this)
@@ -77,6 +80,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         hideSystemBars()
         preferHighestRefreshRate()
+    }
+
+    /** 호스트가 다시 실행되면 새 토큰으로 am start한다(SINGLE_TOP). 커서 연결을 끊어 새 토큰으로 다시 접속하게 한다. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_TOKEN)?.let { inputToken = it; session?.cursor?.closeNow() }
     }
 
     private fun hideSystemBars() {
@@ -193,6 +203,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         while (s.active.get()) {
             try {
                 connectAdb(CURSOR_SOCKET).use { sock ->
+                    // 입력을 보내기 전에 토큰부터. 토큰이 없으면(직접 실행 등) 화면만 보고 입력은 호스트가 버린다
+                    inputToken?.let { sock.outputStream.write(InputMsg.Auth(it).encode()) }
                     s.cursor = sock
                     val input = DataInputStream(BufferedInputStream(sock.inputStream))
                     while (s.active.get()) cursorOverlay.update(readCursorMsg(input) ?: break)
@@ -234,6 +246,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         const val TAG = "submonitor"
         const val ADBD_UID = 2000 // shell
         const val VIDEO_SOCKET = "submonitor-video"
+        const val EXTRA_TOKEN = "token"
         const val CURSOR_SOCKET = "submonitor-cursor"
         const val VIDEO_WIDTH = 2960
         const val VIDEO_HEIGHT = 1848

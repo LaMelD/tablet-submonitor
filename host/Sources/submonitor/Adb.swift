@@ -14,16 +14,21 @@ func adb(_ args: String...) throws -> String {
 }
 
 @discardableResult
-func adb(_ args: [String]) throws -> String {
+func adb(_ args: [String], stdin: String? = nil) throws -> String {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     p.arguments = ["adb"] + args
     let pipe = Pipe()
     p.standardOutput = pipe
     p.standardError = pipe
-    p.standardInput = FileHandle.nullDevice
+    let input = Pipe()
+    p.standardInput = stdin == nil ? FileHandle.nullDevice : input
     try ChildProcesses.shared.run(p)
     defer { ChildProcesses.shared.finished(p) }
+    if let stdin {
+        input.fileHandleForWriting.write(Data(stdin.utf8))
+        try? input.fileHandleForWriting.close()
+    }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     let out = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,7 +69,7 @@ func waitForTablet(preferred: String?) -> String {
 }
 
 /// 탭이 연결될 때마다 adb reverse·앱 설치·실행을 다시 한다. USB를 다시 꽂으면 reverse 설정이 사라지기 때문이다.
-func runDeviceLoop(videoSocket: String, cursorSocket: String, apkPath: String?, serial preferred: String?) {
+func runDeviceLoop(videoSocket: String, cursorSocket: String, apkPath: String?, serial preferred: String?, inputToken: String) {
     var installed: Set<String> = []
     while true {
         do {
@@ -78,7 +83,8 @@ func runDeviceLoop(videoSocket: String, cursorSocket: String, apkPath: String?, 
                 try adb(device: s, "install", "-r", apk)
                 installed.insert(s)
             }
-            try adb(device: s, "shell", "am", "start", "-n", "\(tabletPackage)/.MainActivity")
+            // 입력 토큰은 명령 인자 대신 표준 입력으로 넘긴다(맥의 ps에 보이지 않게). 이미 떠 있으면 onNewIntent로 받는다(SINGLE_TOP)
+            try adb(["-s", s, "shell"], stdin: "am start -n \(tabletPackage)/.MainActivity -f 0x20000000 --es token \(inputToken)\n")
             print("탭 연결됨 (\(s))")
             try adb(device: s, "wait-for-disconnect")
             print("탭 연결이 끊어졌습니다")

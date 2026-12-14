@@ -29,6 +29,8 @@ public struct TouchMouse {
         case let .pointer(x, y):
             guard let p = point(x, y, display) else { return [] }
             return [leftDown ? .leftDrag(p) : .move(p)]
+        case .auth:
+            return []
         case let .button(right, down, x, y):
             guard let p = point(x, y, display) else { return [] }
             if right { return [down ? .rightDown(p) : .rightUp(p)] }
@@ -46,7 +48,8 @@ public struct TouchMouse {
             leftDown = true
             return [.leftDown(p, clicks: clicks)]
         case let .scroll(dx, dy):
-            guard dx.isFinite, dy.isFinite else { return [] }
+            // 한 번에 화면 두 배를 넘는 값은 잘못된 입력이다(정수 변환에서 죽지 않게 버린다)
+            guard dx.isFinite, dy.isFinite, abs(dx) <= 2, abs(dy) <= 2 else { return [] }
             // 내용이 손가락을 따라가게: 손가락이 아래로(dy>0) 가면 위쪽 내용이 보인다(휠 양수)
             return [.scroll(dx: Int32((Double(dx) * display.width).rounded()), dy: Int32((Double(dy) * display.height).rounded()))]
         }

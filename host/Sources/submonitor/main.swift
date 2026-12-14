@@ -53,7 +53,8 @@ do {
         exit(1)
     }
 
-    let cursorServer = try CursorServer(socketPath: cursorSocket)
+    let inputToken = makeInputToken()
+    let cursorServer = try CursorServer(socketPath: cursorSocket, inputToken: inputToken)
     let tracker = CursorTracker(displayID: display.displayID, server: cursorServer)
     tracker.start()
     let injector = InputInjector(displayID: display.displayID)
@@ -68,7 +69,7 @@ do {
     screen.start()
     server.start()
 
-    Thread { runDeviceLoop(videoSocket: videoSocket, cursorSocket: cursorSocket, apkPath: options.apkPath, serial: options.serial) }.start()
+    Thread { runDeviceLoop(videoSocket: videoSocket, cursorSocket: cursorSocket, apkPath: options.apkPath, serial: options.serial, inputToken: inputToken) }.start()
 
     func shutdown(_ message: String) {
         print(message)

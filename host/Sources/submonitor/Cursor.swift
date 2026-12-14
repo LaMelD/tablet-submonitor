@@ -12,7 +12,12 @@ final class CursorServer {
     private var client: Int32 = -1
     private let queue = DispatchQueue(label: "submonitor.cursor")
 
-    init(socketPath: String) throws {
+    private let inputToken: String
+    private let generationLock = NSLock()
+    private var generation = 0 // 지금 연결 번호. 옛 연결의 읽기 스레드는 입력을 넘기지 않는다
+
+    init(socketPath: String, inputToken: String) throws {
+        self.inputToken = inputToken
         listenFD = try listenUnixSocket(path: socketPath)
         Thread { [weak self] in self?.acceptLoop() }.start()
     }
@@ -39,10 +44,12 @@ final class CursorServer {
         while true {
             let fd = accept(listenFD, nil, nil)
             guard fd >= 0 else { continue }
+            let gen = generationLock.withLock { generation += 1; return generation }
             let readFD = dup(fd) // 쓰기 쪽이 fd를 닫고 번호를 재사용해도 읽기 스레드는 제 fd를 쓴다
-            if readFD >= 0 { Thread { [weak self] in self?.readLoop(readFD) }.start() }
+            if readFD >= 0 { Thread { [weak self] in self?.readLoop(readFD, generation: gen) }.start() }
             queue.async {
-                if self.client >= 0 { close(self.client) }
+                // 읽기 스레드가 dup한 fd가 있어 close만으로는 연결이 안 끊긴다. 탭이 바로 알아채고 다시 접속하게 소켓 자체를 끊는다
+                if self.client >= 0 { shutdown(self.client, SHUT_RDWR); close(self.client) }
                 self.client = fd
                 self.onConnect?()
             }
@@ -51,15 +58,19 @@ final class CursorServer {
 }
 
 extension CursorServer {
-    /// 탭 → 호스트 입력을 읽는다. 연결이 끊기거나 잘못된 데이터면 끝난다.
-    fileprivate func readLoop(_ fd: Int32) {
+    /// 탭 → 호스트 입력을 읽는다. 토큰이 맞는 지금 연결의 입력만 넘긴다. 끊기거나 잘못된 데이터면 끝난다.
+    fileprivate func readLoop(_ fd: Int32, generation gen: Int) {
         defer { close(fd) }
         var decoder = InputDecoder()
+        var gate = InputGate(token: inputToken)
         var buf = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = read(fd, &buf, buf.count)
             guard n > 0, let messages = try? decoder.append(Data(buf[0..<n])) else { return }
-            messages.forEach { onInput?($0) }
+            for m in messages {
+                guard generationLock.withLock({ generation == gen }) else { return } // 새 연결로 바뀌었다
+                if gate.accept(m) { onInput?(m) } else if gate.isClosed { shutdown(fd, SHUT_RDWR); return }
+            }
         }
     }
 }

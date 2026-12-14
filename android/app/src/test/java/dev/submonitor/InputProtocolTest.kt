@@ -10,6 +10,7 @@ class InputProtocolTest {
         assertArrayEquals(bytes(0x10, 0, 0, 0, 8, 0x3F, 0, 0, 0, 0x3E, 0x80, 0, 0), InputMsg.Pointer(0.5f, 0.25f).encode())
         assertArrayEquals(bytes(0x11, 0, 0, 0, 10, 1, 1, 0x3F, 0, 0, 0, 0x3E, 0x80, 0, 0), InputMsg.Button(right = true, down = true, x = 0.5f, y = 0.25f).encode())
         assertArrayEquals(bytes(0x12, 0, 0, 0, 8, 0, 0, 0, 0, 0xBE, 0, 0, 0), InputMsg.Scroll(0f, -0.125f).encode())
+        assertArrayEquals(bytes(0x1F, 0, 0, 0, 3, 0x61, 0x62, 0x63), InputMsg.Auth("abc").encode())
     }
 
     private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }

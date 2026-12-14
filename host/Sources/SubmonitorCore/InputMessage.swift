@@ -6,6 +6,7 @@ public enum InputMessage: Equatable {
     case pointer(x: Float, y: Float)                              // 0x10 커서 이동(버튼을 누른 채면 끌기)
     case button(right: Bool, down: Bool, x: Float, y: Float)      // 0x11
     case scroll(dx: Float, dy: Float)                             // 0x12 손가락이 움직인 양(비율)
+    case auth(token: String)                                      // 0x1F 접속하자마자 보내는 세션 토큰
 }
 
 public struct InputDecodeError: Error {}
@@ -32,9 +33,43 @@ public struct InputDecoder {
             case 0x10 where len >= 8: out.append(.pointer(x: f(0), y: f(4)))
             case 0x11 where len >= 10: out.append(.button(right: p[0] != 0, down: p[1] != 0, x: f(2), y: f(6)))
             case 0x12 where len >= 8: out.append(.scroll(dx: f(0), dy: f(4)))
+            case 0x1F: out.append(.auth(token: String(decoding: p, as: UTF8.self)))
             default: break
             }
         }
         return out
     }
+}
+
+/// 연결 하나의 입력 문지기. 첫 메시지가 맞는 토큰이어야 이후 입력을 통과시킨다.
+/// 탭의 커서 소켓 이름은 탭의 어떤 앱이든 접속할 수 있고, 맥의 같은 사용자 프로세스도 유닉스 소켓에 접속할 수 있다.
+/// 토큰은 호스트가 실행마다 만들어 adb로 탭 앱에만 넘긴다.
+public struct InputGate {
+    private let token: String
+    private var authenticated = false
+    public private(set) var isClosed = false
+
+    public init(token: String) { self.token = token }
+
+    /// 마우스로 넘길 메시지면 true. 토큰이 틀리면 isClosed가 되어 연결을 끊는다.
+    public mutating func accept(_ m: InputMessage) -> Bool {
+        guard !isClosed else { return false }
+        if case let .auth(t) = m {
+            if !authenticated, constantTimeEqual(t, token) { authenticated = true } else { isClosed = true }
+            return false
+        }
+        if !authenticated { isClosed = true }
+        return authenticated
+    }
+}
+
+private func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+    let x = Array(a.utf8), y = Array(b.utf8)
+    guard x.count == y.count else { return false }
+    return zip(x, y).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+}
+
+/// 실행마다 새로 만드는 입력 토큰(256비트, 16진수)
+public func makeInputToken() -> String {
+    (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
 }
