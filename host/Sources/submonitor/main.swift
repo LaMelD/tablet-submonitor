@@ -53,8 +53,14 @@ do {
         exit(1)
     }
 
-    let tracker = CursorTracker(displayID: display.displayID, server: try CursorServer(socketPath: cursorSocket))
+    let cursorServer = try CursorServer(socketPath: cursorSocket)
+    let tracker = CursorTracker(displayID: display.displayID, server: cursorServer)
     tracker.start()
+    let injector = InputInjector(displayID: display.displayID)
+    cursorServer.onInput = { m in DispatchQueue.main.async { injector.handle(m) } }
+    if !hasAccessibilityPermission() {
+        print("참고: 탭 터치를 쓰려면 손쉬운 사용 권한이 필요합니다(그동안 화면만 나옵니다).\n시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 이 터미널 앱을 허용한 뒤 다시 실행하세요.")
+    }
 
     let server = try VideoServer(socketPath: videoSocket)
     let screen = try ScreenStream(displayID: display.displayID, width: 2960, height: 1848, fps: options.fps,
@@ -80,7 +86,7 @@ do {
         source.resume()
         return source
     }
-    withExtendedLifetime((display, signals, tracker, screen, server)) { dispatchMain() }
+    withExtendedLifetime((display, signals, tracker, screen, server, injector)) { dispatchMain() }
 } catch {
     print("오류: \(error)")
     exit(1)

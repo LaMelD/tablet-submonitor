@@ -7,10 +7,12 @@ import android.net.LocalSocketAddress
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -19,6 +21,7 @@ import android.widget.TextView
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
@@ -27,6 +30,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var cursorOverlay: CursorOverlay
     private lateinit var status: TextView
     private var session: Session? = null
+    private lateinit var gestures: TouchGestures
+    private val sender = Executors.newSingleThreadExecutor() // 소켓 쓰기를 UI 스레드 밖에서
+    private val longPress = Runnable { gestures.longPress() }
 
     /** 영상이 끊긴 채 1.5초가 지나면 멈춘 화면 위에 띄운다. 앱 전환 뒤 재접속(약 0.8초)·첫 실행(약 1.3초)에 깜빡이지 않게 늦춘다. */
     private val showDisconnected = Runnable { status.visibility = View.VISIBLE }
@@ -63,6 +69,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         root.addView(status, FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER))
         setContentView(root)
         surfaceView.holder.addCallback(this)
+        gestures = TouchGestures(ViewConfiguration.get(this).scaledTouchSlop.toFloat(), ::sendInput)
+        surfaceView.setOnTouchListener { v, e -> onTouch(v, e); true }
+        surfaceView.setOnHoverListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_HOVER_MOVE) gestures.hover(e.x, e.y)
+            true
+        }
         hideSystemBars()
         preferHighestRefreshRate()
     }
@@ -144,6 +156,36 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun setStreaming(on: Boolean) = runOnUiThread {
         root.removeCallbacks(showDisconnected)
         if (on) status.visibility = View.GONE else root.postDelayed(showDisconnected, 1500)
+    }
+
+    /** 화면 터치를 TouchGestures로 넘긴다. 길게 누름은 시간이 지나면 따로 알린다. */
+    private fun onTouch(v: View, e: MotionEvent) {
+        var cx = 0f
+        var cy = 0f
+        for (i in 0 until e.pointerCount) { cx += e.getX(i); cy += e.getY(i) }
+        cx /= e.pointerCount; cy /= e.pointerCount
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                gestures.setSize(v.width.toFloat(), v.height.toFloat())
+                gestures.down(e.x, e.y)
+                v.removeCallbacks(longPress)
+                v.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> gestures.secondDown(cx, cy)
+            MotionEvent.ACTION_MOVE -> gestures.move(e.x, e.y, cx, cy, e.pointerCount)
+            MotionEvent.ACTION_POINTER_UP -> gestures.pointerUp()
+            MotionEvent.ACTION_UP -> { v.removeCallbacks(longPress); gestures.up(e.x, e.y) }
+            MotionEvent.ACTION_CANCEL -> { v.removeCallbacks(longPress); gestures.cancel() }
+        }
+    }
+
+    /** 커서 채널로 입력을 보낸다. 연결이 없으면 버린다. */
+    private fun sendInput(msg: InputMsg) {
+        val sock = session?.cursor ?: return
+        val bytes = msg.encode()
+        sender.execute {
+            try { sock.outputStream.write(bytes) } catch (_: IOException) {} // 끊겼으면 커서 루프가 다시 접속한다
+        }
     }
 
     /** 커서 채널. 영상과 같은 수명·재접속 방식. 끊기면 커서를 숨긴다. */

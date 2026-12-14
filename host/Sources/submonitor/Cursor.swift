@@ -6,6 +6,8 @@ import SubmonitorCore
 /// 사용자 전용 유닉스 소켓($TMPDIR)으로 커서 메시지를 보낸다. 클라이언트는 하나만, 새 연결이 오면 이전 연결을 닫는다.
 final class CursorServer {
     var onConnect: (() -> Void)?
+    /// 탭이 보낸 터치 입력(읽기 스레드에서 불린다)
+    var onInput: ((InputMessage) -> Void)?
     private let listenFD: Int32
     private var client: Int32 = -1
     private let queue = DispatchQueue(label: "submonitor.cursor")
@@ -37,11 +39,27 @@ final class CursorServer {
         while true {
             let fd = accept(listenFD, nil, nil)
             guard fd >= 0 else { continue }
+            let readFD = dup(fd) // 쓰기 쪽이 fd를 닫고 번호를 재사용해도 읽기 스레드는 제 fd를 쓴다
+            if readFD >= 0 { Thread { [weak self] in self?.readLoop(readFD) }.start() }
             queue.async {
                 if self.client >= 0 { close(self.client) }
                 self.client = fd
                 self.onConnect?()
             }
+        }
+    }
+}
+
+extension CursorServer {
+    /// 탭 → 호스트 입력을 읽는다. 연결이 끊기거나 잘못된 데이터면 끝난다.
+    fileprivate func readLoop(_ fd: Int32) {
+        defer { close(fd) }
+        var decoder = InputDecoder()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            guard n > 0, let messages = try? decoder.append(Data(buf[0..<n])) else { return }
+            messages.forEach { onInput?($0) }
         }
     }
 }
